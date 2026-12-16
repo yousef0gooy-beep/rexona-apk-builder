@@ -148,11 +148,9 @@ jobs:
           }
           EOF
 
-      - name: Setup Gradle
+      - name: Write Gradle config files
         run: |
-          set -e
           cd android-project
-
           cat > settings.gradle << 'EOF'
           rootProject.name = "App"
           include ':app'
@@ -202,19 +200,16 @@ jobs:
           dependencies { }
           EOF
 
-          # نزّل Gradle 8.4 مباشرة
-          curl -fsSL https://services.gradle.org/distributions/gradle-8.4-bin.zip -o gradle.zip
-          unzip -q gradle.zip -d /opt/
-          export PATH=$PATH:/opt/gradle-8.4/bin
-
-          # ولّد wrapper بالإصدار 8.4
-          gradle wrapper --gradle-version 8.4
-          chmod +x gradlew
+      - name: Setup Gradle 8.4
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.4'
 
       - name: Build APK
         run: |
           cd android-project
-          export PATH=$PATH:/opt/gradle-8.4/bin
+          gradle wrapper --gradle-version 8.4
+          chmod +x gradlew
           ./gradlew assembleRelease --no-daemon --stacktrace
 
       - name: Find APK
