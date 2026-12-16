@@ -1,5 +1,0 @@
-python-telegram-bot[rate-limiter]==21.10
-aiohttp==3.11.11
-openai>=1.58.1
-google-genai>=1.0.0
-beautifulsoup4>=4.12.3
