@@ -202,19 +202,19 @@ jobs:
           dependencies { }
           EOF
 
-          # ثبّت Gradle CLI إذا مش موجود
-          if ! command -v gradle &> /dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq gradle
-          fi
+          # نزّل Gradle 8.4 مباشرة
+          curl -fsSL https://services.gradle.org/distributions/gradle-8.4-bin.zip -o gradle.zip
+          unzip -q gradle.zip -d /opt/
+          export PATH=$PATH:/opt/gradle-8.4/bin
 
-          # ولّد wrapper
+          # ولّد wrapper بالإصدار 8.4
           gradle wrapper --gradle-version 8.4
           chmod +x gradlew
 
       - name: Build APK
         run: |
           cd android-project
+          export PATH=$PATH:/opt/gradle-8.4/bin
           ./gradlew assembleRelease --no-daemon --stacktrace
 
       - name: Find APK
