@@ -17,7 +17,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -32,6 +32,8 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
 
       - name: Prepare Android project
         run: |
@@ -110,7 +112,7 @@ jobs:
           </resources>
           EOF
 
-          cat > android-project/app/src/main/java/$PKG_PATH/MainActivity.java << 'EOF'
+          cat > android-project/app/src/main/java/$PKG_PATH/MainActivity.java << EOF
           package $PKG;
 
           import android.app.Activity;
@@ -200,13 +202,20 @@ jobs:
           dependencies { }
           EOF
 
-          gradle wrapper --gradle-version 8.4 || (apt-get update -qq && apt-get install -y -qq gradle && gradle wrapper --gradle-version 8.4)
+          # ثبّت Gradle CLI إذا مش موجود
+          if ! command -v gradle &> /dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq gradle
+          fi
+
+          # ولّد wrapper
+          gradle wrapper --gradle-version 8.4
           chmod +x gradlew
 
       - name: Build APK
         run: |
           cd android-project
-          ./gradlew assembleRelease --no-daemon
+          ./gradlew assembleRelease --no-daemon --stacktrace
 
       - name: Find APK
         run: |
