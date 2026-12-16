@@ -1,1 +1,231 @@
+name: Build APK
 
+on:
+  workflow_dispatch:
+    inputs:
+      branch_name:
+        required: true
+      app_name:
+        required: true
+      package_name:
+        required: true
+      version:
+        required: true
+      tag:
+        required: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch_name }}
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Prepare Android project
+        run: |
+          set -e
+          APP_NAME="${{ inputs.app_name }}"
+          PKG="${{ inputs.package_name }}"
+          VER="${{ inputs.version }}"
+          PKG_PATH=$(echo "$PKG" | tr '.' '/')
+          mkdir -p android-project/app/src/main/java/$PKG_PATH
+          mkdir -p android-project/app/src/main/res/values
+          mkdir -p android-project/app/src/main/res/mipmap-hdpi
+          mkdir -p android-project/app/src/main/assets
+
+          if [ -d user-project ]; then
+            cp -r user-project/* android-project/app/src/main/assets/ 2>/dev/null || true
+            rm -f android-project/app/src/main/assets/app_config.json
+            rm -f android-project/app/src/main/assets/icon.png
+          fi
+
+          COLOR=$(python3 -c "import json;print(json.load(open('user-project/app_config.json'))['primary_color'])" 2>/dev/null || echo "#1A1A1A")
+          ORIENT=$(python3 -c "import json;print(json.load(open('user-project/app_config.json'))['orientation'])" 2>/dev/null || echo "portrait")
+          INTERNET=$(python3 -c "import json;print('true' if json.load(open('user-project/app_config.json'))['needs_internet'] else 'false')" 2>/dev/null || echo "true")
+
+          if [ -f user-project/icon.png ]; then
+            cp user-project/icon.png android-project/app/src/main/res/mipmap-hdpi/ic_launcher.png
+          else
+            python3 -c "from PIL import Image; Image.new('RGB',(72,72),(26,26,26)).save('android-project/app/src/main/res/mipmap-hdpi/ic_launcher.png')" 2>/dev/null || true
+          fi
+
+          cat > android-project/app/src/main/res/values/strings.xml << EOF
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">$APP_NAME</string>
+          </resources>
+          EOF
+
+          cat > android-project/app/src/main/res/values/colors.xml << EOF
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="primary">$COLOR</color>
+          </resources>
+          EOF
+
+          cat > android-project/app/src/main/AndroidManifest.xml << EOF
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              package="$PKG">
+              <application
+                  android:label="@string/app_name"
+                  android:icon="@mipmap/ic_launcher"
+                  android:theme="@style/AppTheme"
+                  android:usesCleartextTraffic="true">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="$ORIENT"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          EOF
+
+          if [ "$INTERNET" = "true" ]; then
+            sed -i 's|</manifest>|<uses-permission android:name="android.permission.INTERNET"/>\n</manifest>|' android-project/app/src/main/AndroidManifest.xml
+          fi
+
+          cat > android-project/app/src/main/res/values/styles.xml << EOF
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
+                  <item name="android:colorPrimary">$COLOR</item>
+              </style>
+          </resources>
+          EOF
+
+          cat > android-project/app/src/main/java/$PKG_PATH/MainActivity.java << 'EOF'
+          package $PKG;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.webkit.WebChromeClient;
+
+          public class MainActivity extends Activity {
+              private WebView webView;
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  webView = new WebView(this);
+                  setContentView(webView);
+                  WebSettings s = webView.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setAllowFileAccess(true);
+                  s.setAllowContentAccess(true);
+                  s.setLoadWithOverviewMode(true);
+                  s.setUseWideViewPort(true);
+                  webView.setWebViewClient(new WebViewClient());
+                  webView.setWebChromeClient(new WebChromeClient());
+                  webView.loadUrl("file:///android_asset/index.html");
+              }
+              @Override
+              public void onBackPressed() {
+                  if (webView != null && webView.canGoBack()) webView.goBack();
+                  else super.onBackPressed();
+              }
+          }
+          EOF
+
+      - name: Setup Gradle
+        run: |
+          set -e
+          cd android-project
+
+          cat > settings.gradle << 'EOF'
+          rootProject.name = "App"
+          include ':app'
+          EOF
+
+          cat > build.gradle << 'EOF'
+          buildscript {
+              repositories { google(); mavenCentral() }
+              dependencies {
+                  classpath 'com.android.tools.build:gradle:8.1.4'
+              }
+          }
+          allprojects {
+              repositories { google(); mavenCentral() }
+          }
+          EOF
+
+          cat > gradle.properties << 'EOF'
+          org.gradle.jvmargs=-Xmx2048m
+          android.useAndroidX=true
+          android.enableJetifier=true
+          EOF
+
+          cat > app/build.gradle << EOF
+          apply plugin: 'com.android.application'
+          android {
+              namespace '${{ inputs.package_name }}'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "${{ inputs.package_name }}"
+                  minSdk 21
+                  targetSdk 34
+                  versionCode 1
+                  versionName "${{ inputs.version }}"
+              }
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                      signingConfig signingConfigs.debug
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_1_8
+                  targetCompatibility JavaVersion.VERSION_1_8
+              }
+          }
+          dependencies { }
+          EOF
+
+          gradle wrapper --gradle-version 8.4 || (apt-get update -qq && apt-get install -y -qq gradle && gradle wrapper --gradle-version 8.4)
+          chmod +x gradlew
+
+      - name: Build APK
+        run: |
+          cd android-project
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Find APK
+        run: |
+          APK=$(find android-project/app/build/outputs/apk -name "*.apk" | head -n1)
+          if [ -z "$APK" ]; then echo "APK not found"; exit 1; fi
+          cp "$APK" app-release.apk
+          ls -la app-release.apk
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}
+          files: app-release.apk
+          token: ${{ secrets.GITHUB_TOKEN }}
+          draft: false
+          prerelease: false
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-${{ inputs.tag }}
+          path: app-release.apk
