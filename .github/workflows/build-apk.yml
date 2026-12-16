@@ -107,8 +107,7 @@ jobs:
           </manifest>
           EOF
 
-⊰ꪗ᥆ꪊ᥉꧖ƒ ᧁ᥆᥆♪♬⊱, [17.12.2026 01:09]
-cat > android-project/app/src/main/res/values/styles.xml << EOF
+          cat > android-project/app/src/main/res/values/styles.xml << EOF
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
               <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
@@ -225,8 +224,7 @@ cat > android-project/app/src/main/res/values/styles.xml << EOF
           cp "$APK" app-release.apk
           ls -la app-release.apk
 
-⊰ꪗ᥆ꪊ᥉꧖ƒ ᧁ᥆᥆♪♬⊱, [17.12.2026 01:09]
-- name: Create Release
+      - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag }}
