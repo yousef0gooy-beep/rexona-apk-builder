@@ -13,6 +13,9 @@ on:
         required: true
       tag:
         required: true
+      project_kind:
+        required: false
+        default: 'html'
 
 permissions:
   contents: write
@@ -20,7 +23,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -44,6 +47,7 @@ jobs:
           APP_NAME="${{ inputs.app_name }}"
           PKG="${{ inputs.package_name }}"
           VER="${{ inputs.version }}"
+          KIND="${{ inputs.project_kind }}"
           PKG_PATH=$(echo "$PKG" | tr '.' '/')
           mkdir -p android-project/app/src/main/java/$PKG_PATH
           mkdir -p android-project/app/src/main/res/values
@@ -64,6 +68,12 @@ jobs:
             cp user-project/icon.png android-project/app/src/main/res/mipmap-hdpi/ic_launcher.png
           else
             python3 -c "from PIL import Image; Image.new('RGB',(72,72),(26,26,26)).save('android-project/app/src/main/res/mipmap-hdpi/ic_launcher.png')" 2>/dev/null || true
+          fi
+
+          # اختيار صفحة البداية حسب نوع المشروع
+          START_URL="file:///android_asset/index.html"
+          if [ "$KIND" = "php" ] && [ -f android-project/app/src/main/assets/index.php ]; then
+            START_URL="file:///android_asset/index.html"
           fi
 
           cat > android-project/app/src/main/res/values/strings.xml << EOF
@@ -145,7 +155,7 @@ jobs:
                   s.setUseWideViewPort(true);
                   webView.setWebViewClient(new WebViewClient());
                   webView.setWebChromeClient(new WebChromeClient());
-                  webView.loadUrl("file:///android_asset/index.html");
+                  webView.loadUrl("$START_URL");
               }
               @Override
               public void onBackPressed() {
