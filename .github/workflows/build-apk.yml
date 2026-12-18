@@ -97,7 +97,15 @@ jobs:
               print("icon fallback written")
           PYICON
 
+          # تحديد الصفحة الرئيسية بناءً على النوع
           START_URL="file:///android_asset/index.html"
+          if [ "$KIND" = "react" ]; then
+            START_URL="file:///android_asset/build/index.html"
+          elif [ "$KIND" = "vue" ]; then
+            START_URL="file:///android_asset/dist/index.html"
+          elif [ "$KIND" = "next" ]; then
+            START_URL="file:///android_asset/out/index.html"
+          fi
 
           cat > android-project/app/src/main/res/values/strings.xml << EOF
           <?xml version="1.0" encoding="utf-8"?>
@@ -161,6 +169,9 @@ jobs:
           import android.webkit.WebView;
           import android.webkit.WebViewClient;
           import android.webkit.WebChromeClient;
+          import android.webkit.GeolocationPermissions;
+          import android.webkit.PermissionRequest;
+          import android.content.pm.ActivityInfo;
 
           public class MainActivity extends Activity {
               private WebView webView;
@@ -176,6 +187,11 @@ jobs:
                   s.setAllowContentAccess(true);
                   s.setLoadWithOverviewMode(true);
                   s.setUseWideViewPort(true);
+                  s.setAllowFileAccessFromFileURLs(true);
+                  s.setAllowUniversalAccessFromFileURLs(true);
+                  s.setCacheMode(WebSettings.LOAD_DEFAULT);
+                  s.setDatabaseEnabled(true);
+                  s.setMediaPlaybackRequiresUserGesture(false);
                   webView.setWebViewClient(new WebViewClient());
                   webView.setWebChromeClient(new WebChromeClient());
                   webView.loadUrl("$START_URL");
