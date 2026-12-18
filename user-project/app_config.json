@@ -1,0 +1,10 @@
+{
+  "app_name": "data",
+  "package_name": "com.m.myapp",
+  "description": "//",
+  "version": "2.2.0",
+  "primary_color": "#1A1A1A",
+  "orientation": "portrait",
+  "needs_internet": true,
+  "project_kind": "html"
+}
