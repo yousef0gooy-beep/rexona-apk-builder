@@ -1,0 +1,10 @@
+{
+  "app_name": "djdhshsbsns",
+  "package_name": "com.mycompany.myapp",
+  "description": "HCG sjsjjssj",
+  "version": "2.2.0",
+  "primary_color": "#1A1A1A",
+  "orientation": "portrait",
+  "needs_internet": true,
+  "project_kind": "html"
+}
