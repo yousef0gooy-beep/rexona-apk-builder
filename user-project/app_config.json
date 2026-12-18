@@ -1,0 +1,10 @@
+{
+  "app_name": "apk",
+  "package_name": "com.xxx.apk",
+  "description": "Android app data for apk (HTML)",
+  "version": "1.0.0",
+  "primary_color": "#1A1A1A",
+  "orientation": "portrait",
+  "needs_internet": true,
+  "project_kind": "html"
+}
