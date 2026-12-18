@@ -76,16 +76,25 @@ jobs:
           ORIENT=$(python3 -c "import json;print(json.load(open('user-project/app_config.json'))['orientation'])" 2>/dev/null || echo "portrait")
           INTERNET=$(python3 -c "import json;print('true' if json.load(open('user-project/app_config.json'))['needs_internet'] else 'false')" 2>/dev/null || echo "true")
 
-          if [ -f user-project/icon.png ]; then
-            cp user-project/icon.png android-project/app/src/main/res/mipmap-hdpi/ic_launcher.png
-          else
-            python3 -c "from PIL import Image; Image.new('RGB',(72,72),(26,26,26)).save('android-project/app/src/main/res/mipmap-hdpi/ic_launcher.png')" 2>/dev/null || true
-          fi
+          python3 - << 'PYICON'
+          import os
+          try:
+              from PIL import Image
+              src = "user-project/icon.png"
+              dst = "android-project/app/src/main/res/mipmap-hdpi/ic_launcher.png"
+              if os.path.exists(src):
+                  img = Image.open(src).convert("RGBA")
+                  img = img.resize((72, 72), Image.LANCZOS)
+                  bg = Image.new("RGB", img.size, (26, 26, 26))
+                  bg.paste(img, mask=img.split()[-1])
+                  bg.save(dst, "PNG", optimize=True)
+              else:
+                  Image.new("RGB", (72, 72), (26, 26, 26)).save(dst, "PNG", optimize=True)
+          except Exception as e:
+              print("icon prep warning:", e)
+          PYICON
 
           START_URL="file:///android_asset/index.html"
-          if [ "$KIND" = "php" ] && [ -f android-project/app/src/main/assets/index.php ]; then
-            START_URL="file:///android_asset/index.html"
-          fi
 
           cat > android-project/app/src/main/res/values/strings.xml << EOF
           <?xml version="1.0" encoding="utf-8"?>
