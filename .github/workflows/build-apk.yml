@@ -26,10 +26,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: apk-build-${{ github.ref }}-${{ inputs.tag }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 35
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -39,7 +43,7 @@ jobs:
       - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
+          distribution: temurin
           java-version: '17'
 
       - name: Setup Android SDK
@@ -47,108 +51,80 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
 
-      - name: Cache Gradle
-        uses: actions/cache@v4
+      - name: Setup Gradle with cache
+        uses: gradle/actions/setup-gradle@v4
         with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-            ~/.gradle/daemon
-            android-project/.gradle
-          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
-          restore-keys: |
-            ${{ runner.os }}-gradle-
-
-      - name: Cache Android SDK
-        uses: actions/cache@v4
-        with:
-          path: |
-            /usr/local/lib/android/sdk
-          key: ${{ runner.os }}-android-sdk
+          gradle-version: '8.4'
+          cache-read-only: false
+          cache-cleanup: on-success
 
       - name: Prepare Android project
+        env:
+          APP_NAME: ${{ inputs.app_name }}
+          PKG: ${{ inputs.package_name }}
+          VER: ${{ inputs.version }}
+          KIND: ${{ inputs.project_kind }}
         run: |
-          set -e
-          APP_NAME="${{ inputs.app_name }}"
-          PKG="${{ inputs.package_name }}"
-          VER="${{ inputs.version }}"
-          KIND="${{ inputs.project_kind }}"
-          PKG_PATH=$(echo "$PKG" | tr '.' '/')
-          mkdir -p android-project/app/src/main/java/$PKG_PATH
+          set -euo pipefail
+
+          PKG_PATH="${PKG//./\/}"
+          mkdir -p "android-project/app/src/main/java/$PKG_PATH"
           mkdir -p android-project/app/src/main/res/values
           mkdir -p android-project/app/src/main/res/mipmap-hdpi
           mkdir -p android-project/app/src/main/assets
 
           if [ -d user-project ]; then
-            cp -r user-project/* android-project/app/src/main/assets/ 2>/dev/null || true
+            cp -a user-project/. android-project/app/src/main/assets/
             rm -f android-project/app/src/main/assets/app_config.json
             rm -f android-project/app/src/main/assets/icon.png
           fi
 
-          COLOR=$(python3 -c "import json;print(json.load(open('user-project/app_config.json'))['primary_color'])" 2>/dev/null || echo "#1A1A1A")
-          ORIENT=$(python3 -c "import json;print(json.load(open('user-project/app_config.json'))['orientation'])" 2>/dev/null || echo "portrait")
-          INTERNET=$(python3 -c "import json;print('true' if json.load(open('user-project/app_config.json'))['needs_internet'] else 'false')" 2>/dev/null || echo "true")
+          COLOR=$(python3 -c "import json;print(json.load(open('user-project/app_config.json')).get('primary_color','#1A1A1A'))" 2>/dev/null || echo "#1A1A1A")
+          ORIENT=$(python3 -c "import json;print(json.load(open('user-project/app_config.json')).get('orientation','portrait'))" 2>/dev/null || echo "portrait")
+          INTERNET=$(python3 -c "import json;print('true' if json.load(open('user-project/app_config.json')).get('needs_internet',True) else 'false')" 2>/dev/null || echo "true")
 
-          python3 - << 'PYICON'
-          import os, base64
+          python3 -m pip install --disable-pip-version-check --quiet Pillow
+
+          python3 - <<'PYICON'
+          import os
+          from PIL import Image
           dst = "android-project/app/src/main/res/mipmap-hdpi/ic_launcher.png"
-          os.makedirs(os.path.dirname(dst), exist_ok=True)
           src = "user-project/icon.png"
-          ok = False
-          try:
-              from PIL import Image
-              if os.path.exists(src):
-                  img = Image.open(src).convert("RGBA")
-                  img = img.resize((72, 72), Image.LANCZOS)
-                  bg = Image.new("RGB", img.size, (26, 26, 26))
-                  bg.paste(img, mask=img.split()[-1])
-                  bg.save(dst, "PNG", optimize=True)
-                  ok = True
-              else:
-                  Image.new("RGB", (72, 72), (26, 26, 26)).save(dst, "PNG", optimize=True)
-                  ok = True
-          except Exception as e:
-              print("icon prep warning:", e)
-          if not ok or not os.path.exists(dst) or os.path.getsize(dst) == 0:
-              png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-              with open(dst, "wb") as f:
-                  f.write(base64.b64decode(png_b64))
-              print("icon fallback written")
+          os.makedirs(os.path.dirname(dst), exist_ok=True)
+          if os.path.exists(src):
+              img = Image.open(src).convert("RGBA").resize((72, 72), Image.Resampling.LANCZOS)
+              bg = Image.new("RGBA", img.size, (26, 26, 26, 255))
+              bg.alpha_composite(img)
+              bg.convert("RGB").save(dst, "PNG", optimize=True)
+          else:
+              Image.new("RGB", (72, 72), (26, 26, 26)).save(dst, "PNG", optimize=True)
           PYICON
 
           START_URL="file:///android_asset/index.html"
-          if [ "$KIND" = "react" ]; then
-            START_URL="file:///android_asset/build/index.html"
-          elif [ "$KIND" = "vue" ]; then
-            START_URL="file:///android_asset/dist/index.html"
-          elif [ "$KIND" = "next" ]; then
-            START_URL="file:///android_asset/out/index.html"
-          fi
+          case "$KIND" in
+            react) START_URL="file:///android_asset/build/index.html" ;;
+            vue) START_URL="file:///android_asset/dist/index.html" ;;
+            next) START_URL="file:///android_asset/out/index.html" ;;
+          esac
 
-          cat > android-project/app/src/main/res/values/strings.xml << EOF
+          cat > android-project/app/src/main/res/values/strings.xml <<EOF
           <?xml version="1.0" encoding="utf-8"?>
-          <resources>
-              <string name="app_name">$APP_NAME</string>
-          </resources>
+          <resources><string name="app_name">$APP_NAME</string></resources>
           EOF
 
-          cat > android-project/app/src/main/res/values/colors.xml << EOF
+          cat > android-project/app/src/main/res/values/colors.xml <<EOF
           <?xml version="1.0" encoding="utf-8"?>
-          <resources>
-              <color name="primary">$COLOR</color>
-          </resources>
+          <resources><color name="primary">$COLOR</color></resources>
           EOF
 
+          PERM=''
           if [ "$INTERNET" = "true" ]; then
             PERM='<uses-permission android:name="android.permission.INTERNET"/>'
-          else
-            PERM=''
           fi
 
-          cat > android-project/app/src/main/AndroidManifest.xml << EOF
+          cat > android-project/app/src/main/AndroidManifest.xml <<EOF
           <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-              package="$PKG">
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="$PKG">
               $PERM
               <application
                   android:label="@string/app_name"
@@ -169,7 +145,7 @@ jobs:
           </manifest>
           EOF
 
-          cat > android-project/app/src/main/res/values/styles.xml << EOF
+          cat > android-project/app/src/main/res/values/styles.xml <<EOF
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
               <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
@@ -178,7 +154,7 @@ jobs:
           </resources>
           EOF
 
-          cat > android-project/app/src/main/java/$PKG_PATH/MainActivity.java << EOF
+          cat > "android-project/app/src/main/java/$PKG_PATH/MainActivity.java" <<EOF
           package $PKG;
 
           import android.app.Activity;
@@ -202,8 +178,6 @@ jobs:
                   s.setAllowContentAccess(true);
                   s.setLoadWithOverviewMode(true);
                   s.setUseWideViewPort(true);
-                  s.setAllowFileAccessFromFileURLs(true);
-                  s.setAllowUniversalAccessFromFileURLs(true);
                   s.setCacheMode(WebSettings.LOAD_DEFAULT);
                   s.setDatabaseEnabled(true);
                   s.setMediaPlaybackRequiresUserGesture(false);
@@ -219,116 +193,96 @@ jobs:
           }
           EOF
 
-      - name: Write Gradle config files (with mirrors + retries)
+      - name: Write Gradle configuration
         run: |
+          set -euo pipefail
           cd android-project
-          cat > settings.gradle << 'EOF'
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
           rootProject.name = "App"
           include ':app'
           EOF
 
-          cat > build.gradle << 'EOF'
-          buildscript {
-              repositories {
-                  maven { url "https://maven.aliyun.com/repository/public" }
-                  maven { url "https://maven.aliyun.com/repository/google" }
-                  maven { url "https://maven.aliyun.com/repository/gradle-plugin" }
-                  maven { url "https://repo.huaweicloud.com/repository/maven/" }
-                  google()
-                  mavenCentral()
-              }
-              dependencies {
-                  classpath 'com.android.tools.build:gradle:8.1.4'
-              }
-          }
-          allprojects {
-              repositories {
-                  maven { url "https://maven.aliyun.com/repository/public" }
-                  maven { url "https://maven.aliyun.com/repository/google" }
-                  maven { url "https://repo.huaweicloud.com/repository/maven/" }
-                  google()
-                  mavenCentral()
-              }
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.1.4' apply false
           }
           EOF
 
-          cat > gradle.properties << 'EOF'
-          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
           android.useAndroidX=true
           android.enableJetifier=true
-          org.gradle.daemon=false
-          org.gradle.parallel=false
-          org.gradle.workers.max=1
+          org.gradle.daemon=true
+          org.gradle.parallel=true
           org.gradle.caching=true
-          org.gradle.configureondemand=false
-          systemProp.org.gradle.internal.http.connectionTimeout=120000
-          systemProp.org.gradle.internal.http.socketTimeout=120000
-          systemProp.org.gradle.internal.repository.max.tentatives=5
-          systemProp.org.gradle.internal.repository.initial.backoff=1000
+          org.gradle.configureondemand=true
+          org.gradle.workers.max=2
           EOF
 
-          cat > app/build.gradle << EOF
-          apply plugin: 'com.android.application'
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+
           android {
               namespace '${{ inputs.package_name }}'
               compileSdk 34
+
               defaultConfig {
-                  applicationId "${{ inputs.package_name }}"
+                  applicationId '${{ inputs.package_name }}'
                   minSdk 21
                   targetSdk 34
                   versionCode 1
-                  versionName "${{ inputs.version }}"
+                  versionName '${{ inputs.version }}'
               }
+
               buildTypes {
                   release {
                       minifyEnabled false
                       signingConfig signingConfigs.debug
                   }
               }
+
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_1_8
                   targetCompatibility JavaVersion.VERSION_1_8
               }
           }
-          dependencies { }
+
+          dependencies {}
           EOF
 
-      - name: Setup Gradle 8.4
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.4'
-          cache-read-only: false
-          cache-cleanup: 'on-success'
-
-      - name: Wait before build (rate limit)
-        run: sleep 5
-
-      - name: Build Debug (first - smaller)
-        run: |
-          cd android-project
-          gradle wrapper --gradle-version 8.4 --no-daemon
-          chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --max-workers=1 --stacktrace
+      - name: Build Release APK
+        working-directory: android-project
         env:
-          GRADLE_OPTS: "-Dorg.gradle.internal.http.connectionTimeout=120000 -Dorg.gradle.internal.http.socketTimeout=120000"
-        continue-on-error: true
-
-      - name: Build Release
+          GRADLE_OPTS: '-Dorg.gradle.internal.http.connectionTimeout=60000 -Dorg.gradle.internal.http.socketTimeout=60000'
         run: |
-          cd android-project
-          ./gradlew assembleRelease --no-daemon --max-workers=1 --stacktrace
-        env:
-          GRADLE_OPTS: "-Dorg.gradle.internal.http.connectionTimeout=120000 -Dorg.gradle.internal.http.socketTimeout=120000"
+          set -euo pipefail
+          gradle --no-daemon assembleRelease --max-workers=2
 
       - name: Find APK
         run: |
-          APK=$(find android-project/app/build/outputs/apk/release -name "*.apk" | head -n1)
-          if [ -z "$APK" ]; then
-            APK=$(find android-project/app/build/outputs/apk -name "*.apk" | head -n1)
-          fi
-          if [ -z "$APK" ]; then echo "APK not found"; exit 1; fi
+          set -euo pipefail
+          APK=$(find android-project/app/build/outputs/apk/release -type f -name '*.apk' -print -quit)
+          test -n "$APK"
           cp "$APK" app-release.apk
-          ls -la app-release.apk
+          test -s app-release.apk
+          ls -lh app-release.apk
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
@@ -344,3 +298,4 @@ jobs:
         with:
           name: apk-${{ inputs.tag }}
           path: app-release.apk
+          if-no-files-found: error
