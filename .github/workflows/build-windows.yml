@@ -1,0 +1,109 @@
+name: Build Windows App
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch_name:
+        required: true
+        type: string
+      app_name:
+        required: true
+        type: string
+      package_name:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+      tag:
+        required: true
+        type: string
+      project_kind:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout project branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch_name }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Prepare Electron project
+        shell: pwsh
+        env:
+          APP_NAME: ${{ inputs.app_name }}
+          VERSION_NAME: ${{ inputs.version }}
+        run: |
+          $root = (Resolve-Path "user-project").Path
+          $source = $null
+          foreach ($p in @("index.html", "dist/index.html", "build/index.html", "out/index.html")) {
+            $candidate = Join-Path $root $p
+            if (Test-Path $candidate) {
+              $source = Split-Path $candidate -Parent
+              break
+            }
+          }
+          if (-not $source) { throw "No static index.html found in user-project." }
+
+          New-Item -ItemType Directory -Force web | Out-Null
+          Copy-Item (Join-Path $source "*") web -Recurse -Force
+
+          $appName = $env:APP_NAME -replace '[\\/:*?"<>|]', ''
+          if ([string]::IsNullOrWhiteSpace($appName)) { $appName = "REXONA App" }
+
+          $version = $env:VERSION_NAME -replace '[^0-9.]', ''
+          $versionParts = @($version.Split('.') | Where-Object { $_ -match '^\d+$' } | Select-Object -First 3)
+          while ($versionParts.Count -lt 3) { $versionParts += "0" }
+          $version = $versionParts -join '.'
+
+          $package = @{
+            name = "rexona-desktop"
+            version = $version
+            main = "main.cjs"
+            scripts = @{ dist = "electron-builder --win nsis portable --publish never" }
+            devDependencies = @{ electron = "31.7.7"; "electron-builder" = "25.1.8" }
+            build = @{
+              appId = "ai.rexona.desktop"
+              productName = $appName
+              directories = @{ output = "release" }
+              files = @("main.cjs", "web/**/*", "package.json")
+              win = @{ target = @("nsis", "portable") }
+            }
+          }
+          $package | ConvertTo-Json -Depth 10 | Set-Content package.json -Encoding utf8
+
+          @"
+          const { app, BrowserWindow } = require('electron');
+          const path = require('path');
+          app.whenReady().then(() => {
+            const window = new BrowserWindow({ width: 1200, height: 800 });
+            window.loadFile(path.join(__dirname, 'web', 'index.html'));
+          });
+          "@ | Set-Content main.cjs -Encoding utf8
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Build Windows installers without publishing a GitHub Release
+        run: npm run dist
+
+      - name: Upload Windows EXE artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-build
+          path: |
+            release/*.exe
+          if-no-files-found: error
+          retention-days: 7

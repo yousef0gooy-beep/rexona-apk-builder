@@ -1,0 +1,85 @@
+name: Build iOS IPA (unsigned)
+on:
+  workflow_dispatch:
+    inputs:
+      branch_name: { required: true, type: string }
+      app_name: { required: true, type: string }
+      package_name: { required: true, type: string }
+      version: { required: true, type: string }
+      tag: { required: true, type: string }
+      project_kind: { required: true, type: string }
+permissions: { contents: read }
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ inputs.branch_name }}' }
+      - name: Build WebView app
+        env:
+          APP_NAME: ${{ inputs.app_name }}
+          BUNDLE_ID: ${{ inputs.package_name }}
+          VERSION_NAME: ${{ inputs.version }}
+        run: |
+          brew install xcodegen
+          mkdir -p ios/App ios/Web
+          ROOT="$GITHUB_WORKSPACE/user-project"
+          if [ -f "$ROOT/index.html" ]; then SRC="$ROOT"
+          elif [ -f "$ROOT/dist/index.html" ]; then SRC="$ROOT/dist"
+          elif [ -f "$ROOT/build/index.html" ]; then SRC="$ROOT/build"
+          elif [ -f "$ROOT/out/index.html" ]; then SRC="$ROOT/out"
+          else echo "No static index.html found"; exit 1; fi
+          cp -R "$SRC/." ios/Web/
+          APP_NAME_YAML=$(python3 -c 'import json,os; print(json.dumps(os.environ.get("APP_NAME", "REXONA App")))')
+          BUNDLE_ID_YAML=$(python3 -c 'import json,os; print(json.dumps(os.environ["BUNDLE_ID"]))')
+          VERSION_NAME_YAML=$(python3 -c 'import json,os; print(json.dumps(os.environ["VERSION_NAME"]))')
+          cat > ios/App/ContentView.swift <<'SWIFT'
+          import SwiftUI
+          import WebKit
+          struct WebView: UIViewRepresentable {
+            func makeUIView(context: Context) -> WKWebView {
+              let v = WKWebView()
+              v.loadFileURL(Bundle.main.bundleURL.appendingPathComponent("Web/index.html"),
+                            allowingReadAccessTo: Bundle.main.bundleURL.appendingPathComponent("Web"))
+              return v
+            }
+            func updateUIView(_ view: WKWebView, context: Context) {}
+          }
+          @main struct RexonaApp: App {
+            var body: some Scene { WindowGroup { WebView().ignoresSafeArea() } }
+          }
+          SWIFT
+          cat > ios/project.yml <<YAML
+          name: RexonaApp
+          options:
+            deploymentTarget:
+              iOS: "15.0"
+          settings:
+            base:
+              PRODUCT_BUNDLE_IDENTIFIER: $BUNDLE_ID_YAML
+              MARKETING_VERSION: $VERSION_NAME_YAML
+              CURRENT_PROJECT_VERSION: "1"
+              SWIFT_VERSION: "5.0"
+              GENERATE_INFOPLIST_FILE: "YES"
+              INFOPLIST_KEY_CFBundleDisplayName: $APP_NAME_YAML
+              TARGETED_DEVICE_FAMILY: "1,2"
+          targets:
+            RexonaApp:
+              type: application
+              platform: iOS
+              sources:
+                - path: App
+                - path: Web
+                  type: folder
+                  buildPhase: resources
+          YAML
+          cd ios
+          xcodegen generate
+          xcodebuild -project RexonaApp.xcodeproj -scheme RexonaApp -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/RexonaApp.app Payload/
+          zip -qr ../REXONA-unsigned.ipa Payload
+          cd ..
+      - uses: actions/upload-artifact@v4
+        with: { name: ios-build, path: REXONA-unsigned.ipa, if-no-files-found: error, retention-days: 7 }
