@@ -26,7 +26,17 @@ jobs:
         shell: bash
         run: |
           sdkmanager --install "platform-tools" "platforms;android-34" "build-tools;34.0.0"
-          yes | sdkmanager --licenses
+          # sdkmanager may close stdin after accepting all licenses.
+          # With pipefail enabled, `yes` can exit with SIGPIPE (status 1).
+          # Check sdkmanager's exit status instead of the producer's status.
+          set +e
+          yes 2>/dev/null | sdkmanager --licenses
+          sdk_status=${PIPESTATUS[1]}
+          set -e
+          if [ "$sdk_status" -ne 0 ]; then
+            echo "Android SDK license acceptance failed (sdkmanager exit: $sdk_status)"
+            exit "$sdk_status"
+          fi
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.4' }
       - name: Prepare project
