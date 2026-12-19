@@ -61,6 +61,7 @@ jobs:
               MARKETING_VERSION: $VERSION_NAME_YAML
               CURRENT_PROJECT_VERSION: "1"
               SWIFT_VERSION: "5.0"
+              GENERATE_INFOPLIST_FILE: "YES"
               INFOPLIST_KEY_CFBundleDisplayName: $APP_NAME_YAML
               TARGETED_DEVICE_FAMILY: "1,2"
           targets:
@@ -70,6 +71,7 @@ jobs:
               sources:
                 - path: App
                 - path: Web
+                  type: folder
                   buildPhase: resources
           YAML
           cd ios
