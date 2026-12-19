@@ -1,0 +1,43 @@
+name: Build Windows App
+on:
+  workflow_dispatch:
+    inputs:
+      branch_name: { required: true, type: string }
+      app_name: { required: true, type: string }
+      package_name: { required: true, type: string }
+      version: { required: true, type: string }
+      tag: { required: true, type: string }
+      project_kind: { required: true, type: string }
+permissions: { contents: read }
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ inputs.branch_name }}' }
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - name: Prepare Electron
+        shell: pwsh
+        env:
+          APP_NAME: ${{ inputs.app_name }}
+          VERSION_NAME: ${{ inputs.version }}
+        run: |
+          $root = (Resolve-Path "user-project").Path
+          $source = $null
+          foreach ($p in @("index.html","dist/index.html","build/index.html","out/index.html")) {
+            if (Test-Path (Join-Path $root $p)) { $source = Split-Path (Join-Path $root $p) -Parent; break }
+          }
+          if (-not $source) { throw "No static index.html found." }
+          New-Item -ItemType Directory -Force web | Out-Null
+          Copy-Item (Join-Path $source "*") web -Recurse -Force
+          $appName = $env:APP_NAME -replace '[\\/:*?"<>|]', ''
+          $version = $env:VERSION_NAME -replace '[^0-9.]',''
+          $package = @{ name="rexona-desktop"; version=$version; main="main.cjs"; scripts=@{dist="electron-builder --win nsis portable"}; devDependencies=@{electron="31.7.7";"electron-builder"="25.1.8"}; build=@{appId="ai.rexona.desktop";productName=$appName;directories=@{output="release"};files=@("main.cjs","web/**/*","package.json");win=@{target=@("nsis","portable")}} }
+          $package | ConvertTo-Json -Depth 10 | Set-Content package.json -Encoding utf8
+          "const {app,BrowserWindow}=require('electron'); const path=require('path'); app.whenReady().then(()=>{const w=new BrowserWindow({width:1200,height:800}); w.loadFile(path.join(__dirname,'web','index.html'));});" | Set-Content main.cjs
+      - run: npm install
+      - run: npm run dist
+      - uses: actions/upload-artifact@v4
+        with: { name: windows-build, path: 'release/*.exe', if-no-files-found: error, retention-days: 7 }
