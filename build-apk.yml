@@ -1,0 +1,75 @@
+name: Build APK
+on:
+  workflow_dispatch:
+    inputs:
+      branch_name: { required: true, type: string }
+      app_name: { required: true, type: string }
+      package_name: { required: true, type: string }
+      version: { required: true, type: string }
+      tag: { required: true, type: string }
+      project_kind: { required: true, type: string }
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ inputs.branch_name }}' }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - name: Install Android SDK packages
+        run: |
+          SDKMGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMGR" ]; then SDKMGR="$(command -v sdkmanager)"; fi
+          yes | "$SDKMGR" --licenses > /dev/null || true
+          "$SDKMGR" "platforms;android-34" "build-tools;34.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.4' }
+      - name: Prepare project
+        env:
+          APP_NAME: ${{ inputs.app_name }}
+          PACKAGE_NAME: ${{ inputs.package_name }}
+          VERSION_NAME: ${{ inputs.version }}
+        run: |
+          python -m pip install pillow
+          python - <<'PY'
+          import os, pathlib, shutil, re
+          from PIL import Image
+          from xml.sax.saxutils import escape
+          root=pathlib.Path("user-project")
+          pkg=os.environ["PACKAGE_NAME"]
+          if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+",pkg): raise SystemExit("Invalid package name")
+          app=pathlib.Path("app/src/main"); assets=app/"assets"; assets.mkdir(parents=True,exist_ok=True)
+          source=next((root/x for x in ("index.html","dist/index.html","build/index.html","out/index.html") if (root/x).exists()),None)
+          if not source: raise SystemExit("No static index.html found")
+          shutil.copytree(source.parent,assets,dirs_exist_ok=True,ignore=shutil.ignore_patterns('.*','node_modules','*.env','*.py','*.zip','*.md'))
+          java_dir=app/"java"/pathlib.Path(pkg.replace(".","/")); java_dir.mkdir(parents=True,exist_ok=True)
+          res=app/"res"/"mipmap-hdpi"; res.mkdir(parents=True,exist_ok=True)
+          try: im=Image.open(root/"icon.png").convert("RGBA").resize((72,72))
+          except Exception: im=Image.new("RGBA",(72,72),(24,24,24,255))
+          im.save(res/"ic_launcher.png")
+          (app/"res"/"values").mkdir(parents=True,exist_ok=True)
+          safe_app_name = escape(os.environ.get("APP_NAME", "REXONA App")[:50])
+          (app/"res"/"values"/"strings.xml").write_text(
+              '<resources><string name="app_name">'+safe_app_name+'</string></resources>',
+              encoding="utf-8")
+          (java_dir/"MainActivity.java").write_text("package "+pkg+"; import android.app.Activity; import android.os.Bundle; import android.webkit.WebView; public class MainActivity extends Activity { public void onCreate(Bundle b){super.onCreate(b); WebView w=new WebView(this); w.getSettings().setJavaScriptEnabled(true); w.getSettings().setDomStorageEnabled(true); w.loadUrl(\"file:///android_asset/index.html\"); setContentView(w);}}")
+          (app/"AndroidManifest.xml").write_text(f'<manifest xmlns:android="http://schemas.android.com/apk/res/android"><uses-permission android:name="android.permission.INTERNET"/><application android:label="@string/app_name" android:theme="@android:style/Theme.Material.Light.NoActionBar"><activity android:name="{pkg}.MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity></application></manifest>')
+          pathlib.Path("app/build.gradle").write_text("plugins { id 'com.android.application' }; android { namespace '"+pkg+"'; compileSdk 34; defaultConfig { applicationId '"+pkg+"'; minSdk 23; targetSdk 34; versionCode "+os.environ.get("GITHUB_RUN_NUMBER","1")+"; versionName '"+(re.sub(r"[^0-9A-Za-z._-]","",os.environ["VERSION_NAME"]) or "1.0")+"' } }")
+          pathlib.Path("settings.gradle").write_text("pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }; dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }; rootProject.name='Rexona'; include ':app'")
+          pathlib.Path("build.gradle").write_text("plugins { id 'com.android.application' version '8.1.4' apply false }")
+          pathlib.Path("gradle.properties").write_text("org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8\norg.gradle.parallel=true\norg.gradle.caching=true\n")
+          PY
+      - run: gradle assembleRelease --max-workers=2
+      - name: Package
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/release/*.apk out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-build
+          path: out/*.apk
+          if-no-files-found: error
+          retention-days: 7
