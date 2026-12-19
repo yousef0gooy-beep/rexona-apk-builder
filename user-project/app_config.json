@@ -1,0 +1,10 @@
+{
+  "app_name": "ُძُِᥲَِƚُِᥲ ِᥡُِ᥆ُِᥙَِ᥉ُِᥱَِƒ ᘜُِ᥆ُِ᥆",
+  "package_name": "com.data.myapp",
+  "description": "𝐃𝐀𝐓𝐀 𝐘𝐎𝐔𝐒𝐄𝐅 𝐆𝐎𝐎",
+  "version": "1.0.0",
+  "primary_color": "#1A1A1A",
+  "orientation": "portrait",
+  "needs_internet": true,
+  "project_kind": "zip"
+}
