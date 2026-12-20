@@ -1,0 +1,102 @@
+name: Build Windows EXE
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch_name:
+        description: Source branch created by REXONA AI
+        required: true
+        type: string
+      app_name:
+        description: Application display name
+        required: true
+        type: string
+      package_name:
+        description: Application identifier
+        required: true
+        type: string
+      version:
+        description: Application version
+        required: true
+        type: string
+      tag:
+        description: Build identifier
+        required: true
+        type: string
+      project_kind:
+        description: Source project type
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  APP_NAME: ${{ inputs.app_name }}
+  APP_VERSION: ${{ inputs.version }}
+  PACKAGE_NAME: ${{ inputs.package_name }}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout uploaded project
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch_name }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Prepare Electron application
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force desktop | Out-Null
+          Copy-Item -Recurse user-project desktop/user-project
+          @'
+          const { app, BrowserWindow } = require('electron');
+          const path = require('path');
+          function createWindow() {
+            const win = new BrowserWindow({ width: 1280, height: 800, webPreferences: { contextIsolation: true, nodeIntegration: false } });
+            win.loadFile(path.join(__dirname, 'user-project', 'index.html'));
+          }
+          app.whenReady().then(createWindow);
+          app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+          '@ | Set-Content -Encoding UTF8 desktop/main.js
+          $appName = $env:APP_NAME
+          $version = $env:APP_VERSION
+          $pkg = $env:PACKAGE_NAME
+          $package = @{
+            name = 'rexona-generated-app'
+            version = $version
+            private = $true
+            description = $appName
+            main = 'main.js'
+            scripts = @{ build = 'electron-builder --win nsis portable --publish never' }
+            devDependencies = @{ electron = '^31.7.7'; 'electron-builder' = '^25.1.8' }
+            build = @{
+              appId = $pkg
+              productName = $appName
+              directories = @{ output = 'release' }
+              files = @('main.js', 'user-project/**/*')
+              win = @{ target = @('nsis', 'portable') }
+            }
+          }
+          $package | ConvertTo-Json -Depth 10 | Set-Content -Encoding UTF8 desktop/package.json
+
+      - name: Install and build
+        shell: pwsh
+        working-directory: desktop
+        run: |
+          npm install
+          npm run build
+
+      - name: Upload Windows EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rexona-windows-${{ inputs.tag }}
+          path: desktop/release/*.exe
+          if-no-files-found: error
+          retention-days: 7
