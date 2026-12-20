@@ -1,0 +1,173 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch_name:
+        description: Source branch created by REXONA AI
+        required: true
+        type: string
+      app_name:
+        description: Application display name
+        required: true
+        type: string
+      package_name:
+        description: Android application ID
+        required: true
+        type: string
+      version:
+        description: Application version
+        required: true
+        type: string
+      tag:
+        description: Build identifier
+        required: true
+        type: string
+      project_kind:
+        description: Source project type
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  APP_NAME: ${{ inputs.app_name }}
+  PACKAGE_NAME: ${{ inputs.package_name }}
+  APP_VERSION: ${{ inputs.version }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout uploaded project
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch_name }}
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Generate Android WebView project
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p app/src/main/java/com/rexona/generated app/src/main/assets app/src/main/res/mipmap-xxxhdpi
+          cp -R user-project app/src/main/assets/user-project
+          if [ -f user-project/icon.png ]; then
+            cp user-project/icon.png app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+          fi
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
+          rootProject.name = 'RexonaGeneratedApp'
+          include ':app'
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.6.1' apply false
+          }
+          EOF
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.rexona.generated'
+              compileSdk 35
+              defaultConfig {
+                  applicationId System.getenv('PACKAGE_NAME')
+                  minSdk 23
+                  targetSdk 35
+                  versionCode 1
+                  versionName System.getenv('APP_VERSION')
+              }
+              buildTypes { release { minifyEnabled false } }
+          }
+          EOF
+          if [ ! -f app/src/main/res/mipmap-xxxhdpi/ic_launcher.png ]; then
+            python - <<'PY'
+          import struct, zlib
+          # Tiny valid 1x1 PNG fallback; user-provided/generated icon replaces it when available.
+          def chunk(t, d):
+              return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+          png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>2I5B',1,1,8,2,0,0,0)) + chunk(b'IDAT', zlib.compress(b'\x00\x1a\x1a\x1a')) + chunk(b'IEND', b'')
+          open('app/src/main/res/mipmap-xxxhdpi/ic_launcher.png','wb').write(png)
+          PY
+          fi
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <application android:label="@string/appLabel" android:icon="@mipmap/ic_launcher" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:usesCleartextTraffic="true">
+                  <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+          mkdir -p app/src/main/res/values
+          python - <<'PY'
+          import os, html
+          name = html.escape(os.environ.get('APP_NAME', 'REXONA App'))
+          with open('app/src/main/res/values/strings.xml','w',encoding='utf-8') as f:
+              f.write('<?xml version="1.0" encoding="utf-8"?><resources><string name="appLabel">'+name+'</string></resources>')
+          PY
+          cat > app/src/main/java/com/rexona/generated/MainActivity.java <<'EOF'
+          package com.rexona.generated;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          public class MainActivity extends Activity {
+              @Override public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  WebView view = new WebView(this);
+                  WebSettings settings = view.getSettings();
+                  settings.setJavaScriptEnabled(true);
+                  settings.setDomStorageEnabled(true);
+                  settings.setAllowFileAccess(true);
+                  settings.setAllowContentAccess(true);
+                  view.setWebViewClient(new WebViewClient());
+                  view.setWebChromeClient(new WebChromeClient());
+                  setContentView(view);
+                  view.loadUrl("file:///android_asset/user-project/index.html");
+              }
+              @Override public void onBackPressed() { super.onBackPressed(); }
+          }
+          EOF
+
+      - name: Build APK
+        run: gradle --no-daemon assembleDebug
+
+      - name: Prepare artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p output
+          cp app/build/outputs/apk/debug/app-debug.apk "output/${PACKAGE_NAME##*.}-${APP_VERSION}.apk"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rexona-apk-${{ inputs.tag }}
+          path: output/*.apk
+          if-no-files-found: error
+          retention-days: 7
