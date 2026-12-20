@@ -1,0 +1,11 @@
+{
+  "app_name": "JXE_GLORY_V5 (1)",
+  "package_name": "com.jxe.gloryv5",
+  "description": "A powerful Android application for enhanced user experience.",
+  "version": "1.0.0",
+  "primary_color": "#1A1A1A",
+  "orientation": "portrait",
+  "needs_internet": true,
+  "project_kind": "python",
+  "target_platform": "android"
+}
