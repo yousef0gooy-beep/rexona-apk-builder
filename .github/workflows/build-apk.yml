@@ -1,3 +1,4 @@
+```yaml
 name: Build Android APK
 
 on:
@@ -7,22 +8,27 @@ on:
         description: Source branch created by REXONA AI
         required: true
         type: string
+
       app_name:
         description: Application display name
         required: true
         type: string
+
       package_name:
         description: Android application ID
         required: true
         type: string
+
       version:
         description: Application version
         required: true
         type: string
+
       tag:
         description: Build identifier
         required: true
         type: string
+
       project_kind:
         description: Source project type
         required: true
@@ -35,59 +41,300 @@ env:
   APP_NAME: ${{ inputs.app_name }}
   PACKAGE_NAME: ${{ inputs.package_name }}
   APP_VERSION: ${{ inputs.version }}
+  PROJECT_KIND: ${{ inputs.project_kind }}
 
 jobs:
   build:
+    name: Build Android Application
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+
     steps:
+      # --------------------------------------------------
+      # 1. Download project
+      # --------------------------------------------------
+
       - name: Checkout uploaded project
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.branch_name }}
+          fetch-depth: 1
+
+      # --------------------------------------------------
+      # 2. Validate project and metadata
+      # --------------------------------------------------
+
+      - name: Validate build configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ ! -d "user-project" ]; then
+            echo "::error::user-project directory was not found."
+            exit 1
+          fi
+
+          if [ -z "$APP_NAME" ]; then
+            echo "::error::Application name is empty."
+            exit 1
+          fi
+
+          if ! [[ "$PACKAGE_NAME" =~ ^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$ ]]; then
+            echo "::error::Invalid Android package name: $PACKAGE_NAME"
+            exit 1
+          fi
+
+          if ! [[ "$APP_VERSION" =~ ^[0-9A-Za-z._+-]+$ ]]; then
+            echo "::error::Invalid application version."
+            exit 1
+          fi
+
+          echo "Project validation completed."
+          echo "Application: $APP_NAME"
+          echo "Package: $PACKAGE_NAME"
+          echo "Version: $APP_VERSION"
+          echo "Project type: $PROJECT_KIND"
+
+      # --------------------------------------------------
+      # 3. Java
+      # --------------------------------------------------
 
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
+
+      # --------------------------------------------------
+      # 4. Android SDK
+      # --------------------------------------------------
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          yes | sdkmanager --licenses
+
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+          echo "Android SDK installation completed."
+
+      # --------------------------------------------------
+      # 5. Node.js
+      # --------------------------------------------------
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
         with:
-          gradle-version: '8.7'
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: user-project/package-lock.json
+
+      # --------------------------------------------------
+      # 6. Hugo support
+      # --------------------------------------------------
+
+      - name: Set up Hugo
+        if: contains(inputs.project_kind, 'hugo') || contains(inputs.project_kind, 'Hugo')
+        uses: peaceiris/actions-hugo@v3
+        with:
+          hugo-version: '0.139.0'
+          extended: true
+
+      # --------------------------------------------------
+      # 7. Build web project
+      # --------------------------------------------------
+
+      - name: Build web project
+        id: webbuild
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd user-project
+
+          KIND="$(echo "$PROJECT_KIND" | tr '[:upper:]' '[:lower:]')"
+
+          WEB_ROOT="."
+
+          echo "Preparing web project..."
+
+          # Hugo
+          if [[ "$KIND" == *"hugo"* ]]; then
+            if ! command -v hugo >/dev/null 2>&1; then
+              echo "::error::Hugo is not installed."
+              exit 1
+            fi
+
+            hugo --minify
+            WEB_ROOT="public"
+
+          # Node.js projects
+          elif [ -f "package.json" ]; then
+
+            echo "Installing Node.js dependencies..."
+
+            if [ -f "package-lock.json" ]; then
+              npm ci --no-audit --no-fund
+            else
+              npm install --no-audit --no-fund
+            fi
+
+            HAS_BUILD="$(node -e "
+              const p = require('./package.json');
+              process.stdout.write(
+                p.scripts && p.scripts.build ? 'yes' : 'no'
+              );
+            ")"
+
+            if [ "$HAS_BUILD" = "yes" ]; then
+              echo "Running project build..."
+              npm run build
+            else
+              echo "No build script found. Checking static files..."
+            fi
+
+            # Next.js requires static export.
+            if [[ "$KIND" == *"next"* ]]; then
+              if [ ! -f "out/index.html" ]; then
+                echo "::error::Next.js project must generate out/index.html using static export."
+                exit 1
+              fi
+
+              WEB_ROOT="out"
+
+            # React / Vue / Svelte
+            elif [[ "$KIND" == *"react"* ]] || \
+                 [[ "$KIND" == *"vue"* ]] || \
+                 [[ "$KIND" == *"svelte"* ]]; then
+
+              if [ -f "dist/index.html" ]; then
+                WEB_ROOT="dist"
+              elif [ -f "build/index.html" ]; then
+                WEB_ROOT="build"
+              elif [ -f "index.html" ]; then
+                WEB_ROOT="."
+              else
+                echo "::error::No supported static build output found."
+                exit 1
+              fi
+
+            # Other Node.js projects
+            else
+              if [ -f "dist/index.html" ]; then
+                WEB_ROOT="dist"
+              elif [ -f "build/index.html" ]; then
+                WEB_ROOT="build"
+              elif [ -f "out/index.html" ]; then
+                WEB_ROOT="out"
+              elif [ -f "index.html" ]; then
+                WEB_ROOT="."
+              else
+                echo "::error::Could not find generated index.html."
+                exit 1
+              fi
+            fi
+
+          # Static HTML / CSS / JS
+          else
+            if [ -f "index.html" ]; then
+              WEB_ROOT="."
+            elif [ -f "public/index.html" ]; then
+              WEB_ROOT="public"
+            else
+              echo "::error::No index.html found in the project."
+              exit 1
+            fi
+          fi
+
+          if [ ! -f "$WEB_ROOT/index.html" ]; then
+            echo "::error::Selected web output does not contain index.html."
+            exit 1
+          fi
+
+          echo "web_root=$WEB_ROOT" >> "$GITHUB_OUTPUT"
+
+          echo "Web project is ready."
+          echo "Output directory: $WEB_ROOT"
+
+      # --------------------------------------------------
+      # 8. Prepare Android project
+      # --------------------------------------------------
 
       - name: Generate Android WebView project
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p app/src/main/java/com/rexona/generated app/src/main/assets app/src/main/res/mipmap-xxxhdpi
-          cp -R user-project app/src/main/assets/user-project
-          if [ -f user-project/icon.png ]; then
-            cp user-project/icon.png app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+
+          mkdir -p \
+            app/src/main/java/com/rexona/generated \
+            app/src/main/assets/user-project \
+            app/src/main/res/values
+
+          WEB_ROOT="user-project/${{ steps.webbuild.outputs.web_root }}"
+
+          cp -R "$WEB_ROOT"/. app/src/main/assets/user-project/
+
+          if [ ! -f app/src/main/assets/user-project/index.html ]; then
+            echo "::error::Android assets do not contain index.html."
+            exit 1
           fi
+
+          # Gradle settings
           cat > settings.gradle <<'EOF'
-          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
-          dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+
           rootProject.name = 'RexonaGeneratedApp'
           include ':app'
           EOF
+
+          # Root Gradle
           cat > build.gradle <<'EOF'
           plugins {
               id 'com.android.application' version '8.6.1' apply false
           }
           EOF
+
+          # Gradle properties
           cat > gradle.properties <<'EOF'
           org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
           android.useAndroidX=true
+          org.gradle.parallel=true
+          org.gradle.caching=true
           EOF
+
+          # Android module
           cat > app/build.gradle <<'EOF'
-          plugins { id 'com.android.application' }
+          plugins {
+              id 'com.android.application'
+          }
+
           android {
               namespace 'com.rexona.generated'
               compileSdk 35
+
               defaultConfig {
                   applicationId System.getenv('PACKAGE_NAME')
                   minSdk 23
@@ -95,74 +342,261 @@ jobs:
                   versionCode 1
                   versionName System.getenv('APP_VERSION')
               }
-              buildTypes { release { minifyEnabled false } }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+
+              buildTypes {
+                  debug {
+                      minifyEnabled false
+                  }
+
+                  release {
+                      minifyEnabled false
+                  }
+              }
           }
           EOF
-          if [ ! -f app/src/main/res/mipmap-xxxhdpi/ic_launcher.png ]; then
-            python - <<'PY'
-          import struct, zlib
-          # Tiny valid 1x1 PNG fallback; user-provided/generated icon replaces it when available.
-          def chunk(t, d):
-              return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
-          png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>2I5B',1,1,8,2,0,0,0)) + chunk(b'IDAT', zlib.compress(b'\x00\x1a\x1a\x1a')) + chunk(b'IEND', b'')
-          open('app/src/main/res/mipmap-xxxhdpi/ic_launcher.png','wb').write(png)
+
+          # Application name
+          python - <<'PY'
+          import os
+          from xml.sax.saxutils import escape
+
+          name = escape(os.environ.get("APP_NAME", "REXONA App"))
+
+          with open(
+              "app/src/main/res/values/strings.xml",
+              "w",
+              encoding="utf-8"
+          ) as f:
+              f.write(
+                  '<?xml version="1.0" encoding="utf-8"?>'
+                  '<resources>'
+                  '<string name="appLabel">' + name + '</string>'
+                  '</resources>'
+              )
           PY
-          fi
+
+          # Generate launcher icons
+          python -m pip install --quiet Pillow
+
+          python - <<'PY'
+          import os
+          from PIL import Image, ImageDraw
+
+          source = "user-project/icon.png"
+
+          sizes = {
+              "mipmap-mdpi": 48,
+              "mipmap-hdpi": 72,
+              "mipmap-xhdpi": 96,
+              "mipmap-xxhdpi": 144,
+              "mipmap-xxxhdpi": 192,
+          }
+
+          if os.path.isfile(source):
+              try:
+                  original = Image.open(source).convert("RGBA")
+              except Exception:
+                  original = None
+          else:
+              original = None
+
+          for folder, size in sizes.items():
+              path = f"app/src/main/res/{folder}"
+              os.makedirs(path, exist_ok=True)
+
+              if original:
+                  icon = original.resize(
+                      (size, size),
+                      Image.Resampling.LANCZOS
+                  )
+              else:
+                  icon = Image.new(
+                      "RGBA",
+                      (size, size),
+                      (15, 20, 35, 255)
+                  )
+
+                  draw = ImageDraw.Draw(icon)
+                  draw.rounded_rectangle(
+                      (size * 0.08, size * 0.08,
+                       size * 0.92, size * 0.92),
+                      radius=max(4, size // 5),
+                      fill=(20, 35, 65, 255)
+                  )
+
+                  draw.text(
+                      (size // 2, size // 2),
+                      "R",
+                      fill=(255, 255, 255, 255),
+                      anchor="mm"
+                  )
+
+              icon.save(f"{path}/ic_launcher.png", "PNG")
+
+          print("Launcher icons generated.")
+          PY
+
+          # Android manifest
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
               <uses-permission android:name="android.permission.INTERNET" />
-              <application android:label="@string/appLabel" android:icon="@mipmap/ic_launcher" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:usesCleartextTraffic="true">
-                  <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+
+              <application
+                  android:label="@string/appLabel"
+                  android:icon="@mipmap/ic_launcher"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar"
+                  android:usesCleartextTraffic="true">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
+
                   </activity>
+
               </application>
           </manifest>
           EOF
-          mkdir -p app/src/main/res/values
-          python - <<'PY'
-          import os, html
-          name = html.escape(os.environ.get('APP_NAME', 'REXONA App'))
-          with open('app/src/main/res/values/strings.xml','w',encoding='utf-8') as f:
-              f.write('<?xml version="1.0" encoding="utf-8"?><resources><string name="appLabel">'+name+'</string></resources>')
-          PY
+
+          echo "Android project generated successfully."
+
+      # --------------------------------------------------
+      # 9. Main Activity
+      # --------------------------------------------------
+
+      - name: Generate WebView Activity
+        shell: bash
+        run: |
+          set -euo pipefail
+
           cat > app/src/main/java/com/rexona/generated/MainActivity.java <<'EOF'
           package com.rexona.generated;
+
           import android.app.Activity;
           import android.os.Bundle;
           import android.webkit.WebChromeClient;
           import android.webkit.WebSettings;
           import android.webkit.WebView;
           import android.webkit.WebViewClient;
+
           public class MainActivity extends Activity {
-              @Override public void onCreate(Bundle savedInstanceState) {
+
+              private WebView webView;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
-                  WebView view = new WebView(this);
-                  WebSettings settings = view.getSettings();
+
+                  webView = new WebView(this);
+
+                  WebSettings settings = webView.getSettings();
+
                   settings.setJavaScriptEnabled(true);
                   settings.setDomStorageEnabled(true);
                   settings.setAllowFileAccess(true);
                   settings.setAllowContentAccess(true);
-                  view.setWebViewClient(new WebViewClient());
-                  view.setWebChromeClient(new WebChromeClient());
-                  setContentView(view);
-                  view.loadUrl("file:///android_asset/user-project/index.html");
+
+                  webView.setWebViewClient(new WebViewClient());
+                  webView.setWebChromeClient(new WebChromeClient());
+
+                  setContentView(webView);
+
+                  if (savedInstanceState != null) {
+                      webView.restoreState(savedInstanceState);
+                  } else {
+                      webView.loadUrl(
+                          "file:///android_asset/user-project/index.html"
+                      );
+                  }
               }
-              @Override public void onBackPressed() { super.onBackPressed(); }
+
+              @Override
+              protected void onSaveInstanceState(Bundle outState) {
+                  super.onSaveInstanceState(outState);
+
+                  if (webView != null) {
+                      webView.saveState(outState);
+                  }
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (webView != null && webView.canGoBack()) {
+                      webView.goBack();
+                  } else {
+                      super.onBackPressed();
+                  }
+              }
           }
           EOF
 
-      - name: Build APK
-        run: gradle --no-daemon assembleDebug
+      # --------------------------------------------------
+      # 10. Build APK
+      # --------------------------------------------------
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Android APK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          gradle --no-daemon --stacktrace assembleDebug
+
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+
+          if [ ! -s "$APK" ]; then
+            echo "::error::APK was not generated."
+            exit 1
+          fi
+
+          echo "APK build completed successfully."
+
+      # --------------------------------------------------
+      # 11. Prepare APK artifact
+      # --------------------------------------------------
 
       - name: Prepare artifact
         shell: bash
         run: |
           set -euo pipefail
+
           mkdir -p output
-          cp app/build/outputs/apk/debug/app-debug.apk "output/${PACKAGE_NAME##*.}-${APP_VERSION}.apk"
+
+          SAFE_NAME="${PACKAGE_NAME##*.}"
+          SAFE_VERSION="$(echo "$APP_VERSION" | tr -cd 'A-Za-z0-9._+-')"
+
+          OUTPUT_NAME="${SAFE_NAME}-${SAFE_VERSION}.apk"
+
+          cp \
+            app/build/outputs/apk/debug/app-debug.apk \
+            "output/$OUTPUT_NAME"
+
+          if [ ! -s "output/$OUTPUT_NAME" ]; then
+            echo "::error::Final APK file is missing."
+            exit 1
+          fi
+
+          echo "APK ready: $OUTPUT_NAME"
+          ls -lh output/
+
+      # --------------------------------------------------
+      # 12. Upload artifact
+      # --------------------------------------------------
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -171,3 +605,4 @@ jobs:
           path: output/*.apk
           if-no-files-found: error
           retention-days: 7
+```
