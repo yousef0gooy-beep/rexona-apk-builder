@@ -1,0 +1,11 @@
+{
+  "app_name": "apk (2)",
+  "package_name": "com.apk2.webview",
+  "description": "تطبيق أندرويد يعتمد على تقنية HTML",
+  "version": "1.0.0",
+  "primary_color": "#1A1A1A",
+  "orientation": "portrait",
+  "needs_internet": true,
+  "project_kind": "html",
+  "target_platform": "android"
+}
