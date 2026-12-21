@@ -1,0 +1,11 @@
+{
+  "app_name": "apk (2)",
+  "package_name": "com.apk2.app",
+  "description": "Android app wrapper for HTML content",
+  "version": "1.0.0",
+  "primary_color": "#333333",
+  "orientation": "portrait",
+  "needs_internet": true,
+  "project_kind": "html",
+  "target_platform": "android"
+}
