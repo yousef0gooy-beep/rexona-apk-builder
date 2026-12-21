@@ -39,11 +39,37 @@ env:
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 60
+
     steps:
       - name: Checkout uploaded project
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.branch_name }}
+          fetch-depth: 1
+
+      - name: Validate build configuration
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Test-Path 'user-project')) {
+            Write-Host '::error::user-project directory was not found.'
+            exit 1
+          }
+          if ([string]::IsNullOrWhiteSpace($env:APP_NAME)) {
+            Write-Host '::error::Application name is empty.'
+            exit 1
+          }
+          if ([string]::IsNullOrWhiteSpace($env:PACKAGE_NAME)) {
+            Write-Host '::error::Package identifier is empty.'
+            exit 1
+          }
+          if ([string]::IsNullOrWhiteSpace($env:APP_VERSION)) {
+            Write-Host '::error::Application version is empty.'
+            exit 1
+          }
+          Write-Host "Validation completed for $env:APP_NAME ($env:PACKAGE_NAME) v$env:APP_VERSION"
+          Write-Host "Project type: ${{ inputs.project_kind }}"
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -53,50 +79,123 @@ jobs:
       - name: Prepare Electron application
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force desktop | Out-Null
-          Copy-Item -Recurse user-project desktop/user-project
+          $ErrorActionPreference = 'Stop'
+
+          if (Test-Path 'desktop') { Remove-Item -Recurse -Force 'desktop' }
+          New-Item -ItemType Directory -Force 'desktop' | Out-Null
+          Copy-Item -Recurse 'user-project' 'desktop/user-project'
+
+          # main.js
           @'
           const { app, BrowserWindow } = require('electron');
           const path = require('path');
+
           function createWindow() {
-            const win = new BrowserWindow({ width: 1280, height: 800, webPreferences: { contextIsolation: true, nodeIntegration: false } });
+            const win = new BrowserWindow({
+              width: 1280,
+              height: 800,
+              webPreferences: {
+                contextIsolation: true,
+                nodeIntegration: false
+              }
+            });
             win.loadFile(path.join(__dirname, 'user-project', 'index.html'));
           }
+
           app.whenReady().then(createWindow);
-          app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
-          '@ | Set-Content -Encoding UTF8 desktop/main.js
+          app.on('window-all-closed', () => {
+            if (process.platform !== 'darwin') app.quit();
+          });
+          '@ | Set-Content -Encoding UTF8 'desktop/main.js'
+
+          # package.json
           $appName = $env:APP_NAME
           $version = $env:APP_VERSION
-          $pkg = $env:PACKAGE_NAME
+          $pkg     = $env:PACKAGE_NAME
+
           $package = @{
-            name = 'rexona-generated-app'
-            version = $version
-            private = $true
+            name        = 'rexona-generated-app'
+            version     = $version
+            private     = $true
             description = $appName
-            main = 'main.js'
-            scripts = @{ build = 'electron-builder --win nsis portable --publish never' }
-            devDependencies = @{ electron = '^31.7.7'; 'electron-builder' = '^25.1.8' }
+            main        = 'main.js'
+            scripts     = @{ build = 'electron-builder --win nsis portable --publish never' }
+            devDependencies = @{
+              electron          = '^31.7.7'
+              'electron-builder' = '^25.1.8'
+            }
             build = @{
-              appId = $pkg
-              productName = $appName
-              directories = @{ output = 'release' }
-              files = @('main.js', 'user-project/**/*')
-              win = @{ target = @('nsis', 'portable') }
+              appId        = $pkg
+              productName  = $appName
+              directories  = @{ output = 'release' }
+              files        = @('main.js', 'user-project/**/*')
+              win          = @{ target = @('nsis', 'portable') }
+              nsis         = @{ oneClick = $false; allowToChangeInstallationDirectory = $true }
             }
           }
-          $package | ConvertTo-Json -Depth 10 | Set-Content -Encoding UTF8 desktop/package.json
+          $package | ConvertTo-Json -Depth 10 | Set-Content -Encoding UTF8 'desktop/package.json'
 
-      - name: Install and build
+          Write-Host 'Electron project prepared.'
+
+      - name: Install dependencies and build EXE
         shell: pwsh
         working-directory: desktop
         run: |
-          npm install
+          $ErrorActionPreference = 'Stop'
+          npm install --no-audit --no-fund
           npm run build
+          if (-not (Test-Path 'release')) {
+            Write-Host '::error::release directory was not created.'
+            exit 1
+          }
+          Get-ChildItem -Recurse 'release' | Select-Object FullName, Length
 
-      - name: Upload Windows EXE artifact
+      - name: Package into a single ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = '${{ inputs.tag }}'
+          $stage = 'artifact-stage'
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Force $stage | Out-Null
+
+          # انسخ كل المخرجات (exe / blockmap / latest.yml / إلخ)
+          if (Test-Path 'desktop/release') {
+            Copy-Item -Recurse 'desktop/release/*' $stage
+          }
+
+          if (-not (Get-ChildItem -Path $stage -Filter *.exe -Recurse -ErrorAction SilentlyContinue)) {
+            Write-Host '::error::No EXE file was produced.'
+            exit 1
+          }
+
+          # معلومات البناء
+          $info = @"
+          App Name     : $env:APP_NAME
+          Package Name : $env:PACKAGE_NAME
+          Version      : $env:APP_VERSION
+          Build Tag    : $tag
+          Project Kind : ${{ inputs.project_kind }}
+          Commit       : ${{ github.sha }}
+          Branch       : ${{ inputs.branch_name }}
+          Built At     : $(Get-Date -Format 'yyyy-MM-ddTHH:mm:ssZ')
+          "@
+          Set-Content -Encoding UTF8 (Join-Path $stage 'BUILD_INFO.txt') $info
+
+          $zipName = "rexona-windows-$tag.zip"
+          if (Test-Path $zipName) { Remove-Item -Force $zipName }
+
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipName -CompressionLevel Optimal
+
+          $size = (Get-Item $zipName).Length
+          Write-Host "Created $zipName ($size bytes)"
+          Get-ChildItem $stage | Select-Object Name, Length
+
+      - name: Upload single ZIP artifact
         uses: actions/upload-artifact@v4
         with:
           name: rexona-windows-${{ inputs.tag }}
-          path: desktop/release/*.exe
+          path: rexona-windows-${{ inputs.tag }}.zip
           if-no-files-found: error
           retention-days: 7
+          compression-level: 0
